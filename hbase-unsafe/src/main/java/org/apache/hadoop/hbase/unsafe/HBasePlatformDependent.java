@@ -17,7 +17,9 @@
  */
 package org.apache.hadoop.hbase.unsafe;
 
+import java.lang.reflect.Array;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.security.AccessController;
 import java.security.PrivilegedAction;
@@ -26,9 +28,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Delegate all methods of {@link HBaseUnsafeInternal} and {@link HBaseSignalInternal} so we will
- * not touch the actual {@code sun.misc.Unsafe} and {@code sun.misc.Signal} classes until we
- * actually call the methods.
+ * Delegate methods of {@link HBaseUnsafeInternal} and {@link HBaseSignalInternal} without direct
+ * references to {@code sun.misc.Unsafe} or {@code sun.misc.Signal}. Unsafe availability is checked
+ * reflectively during initialization.
  */
 public final class HBasePlatformDependent {
 
@@ -58,104 +60,96 @@ public final class HBasePlatformDependent {
         LOG.warn("Could not get static instance from sun.misc.Unsafe");
         return false;
       }
-      // Check for availability of all methods used by UnsafeAccess
-      Method m;
-      try {
-        m = clazz.getDeclaredMethod("arrayBaseOffset", Class.class);
-        if (m == null) {
-          LOG.warn("sun.misc.Unsafe is missing arrayBaseOffset(Class)");
-          return false;
-        }
-        m = clazz.getDeclaredMethod("copyMemory", Object.class, long.class, Object.class,
-          long.class, long.class);
-        if (m == null) {
-          LOG.warn("sun.misc.Unsafe is missing copyMemory(Object,long,Object,long,long)");
-          return false;
-        }
-        m = clazz.getDeclaredMethod("getByte", Object.class, long.class);
-        if (m == null) {
-          LOG.warn("sun.misc.Unsafe is missing getByte(Object,long)");
-          return false;
-        }
-        m = clazz.getDeclaredMethod("getShort", long.class);
-        if (m == null) {
-          LOG.warn("sun.misc.Unsafe is missing getShort(long)");
-          return false;
-        }
-        m = clazz.getDeclaredMethod("getShort", Object.class, long.class);
-        if (m == null) {
-          LOG.warn("sun.misc.Unsafe is missing getShort(Object,long)");
-          return false;
-        }
-        m = clazz.getDeclaredMethod("getInt", long.class);
-        if (m == null) {
-          LOG.warn("sun.misc.Unsafe is missing getInt(long)");
-          return false;
-        }
-        m = clazz.getDeclaredMethod("getInt", Object.class, long.class);
-        if (m == null) {
-          LOG.warn("sun.misc.Unsafe is missing getInt(Object,long)");
-          return false;
-        }
-        m = clazz.getDeclaredMethod("getLong", long.class);
-        if (m == null) {
-          LOG.warn("sun.misc.Unsafe is missing getLong(long)");
-          return false;
-        }
-        m = clazz.getDeclaredMethod("getLong", Object.class, long.class);
-        if (m == null) {
-          LOG.warn("sun.misc.Unsafe is missing getLong(Object,long)");
-          return false;
-        }
-        m = clazz.getDeclaredMethod("putByte", long.class, byte.class);
-        if (m == null) {
-          LOG.warn("sun.misc.Unsafe is missing putByte(long,byte)");
-          return false;
-        }
-        m = clazz.getDeclaredMethod("putByte", Object.class, long.class, byte.class);
-        if (m == null) {
-          LOG.warn("sun.misc.Unsafe is missing putByte(Object,long,byte)");
-          return false;
-        }
-        m = clazz.getDeclaredMethod("putShort", long.class, short.class);
-        if (m == null) {
-          LOG.warn("sun.misc.Unsafe is missing putShort(long,short)");
-          return false;
-        }
-        m = clazz.getDeclaredMethod("putShort", Object.class, long.class, short.class);
-        if (m == null) {
-          LOG.warn("sun.misc.Unsafe is missing putShort(Object,long,short)");
-          return false;
-        }
-        m = clazz.getDeclaredMethod("putInt", long.class, int.class);
-        if (m == null) {
-          LOG.warn("sun.misc.Unsafe is missing putInt(long,int)");
-          return false;
-        }
-        m = clazz.getDeclaredMethod("putInt", Object.class, long.class, int.class);
-        if (m == null) {
-          LOG.warn("sun.misc.Unsafe is missing putInt(Object,long,int)");
-          return false;
-        }
-        m = clazz.getDeclaredMethod("putLong", long.class, long.class);
-        if (m == null) {
-          LOG.warn("sun.misc.Unsafe is missing putLong(long,long)");
-          return false;
-        }
-        m = clazz.getDeclaredMethod("putLong", Object.class, long.class, long.class);
-        if (m == null) {
-          LOG.warn("sun.misc.Unsafe is missing putLong(Object,long,long)");
-          return false;
-        }
-        // theUnsafe is accessible and all methods are available
-        return true;
-      } catch (Throwable e) {
-        LOG.warn("sun.misc.Unsafe is missing one or more required methods", e);
-      }
+      return checkAvailable(clazz, theUnsafe);
     } catch (Throwable e) {
       LOG.warn("sun.misc.Unsafe is not available/accessible", e);
     }
     return false;
+  }
+
+  static boolean checkAvailable(Class<?> clazz, Object unsafe) {
+    try {
+      Method arrayBaseOffset = clazz.getDeclaredMethod("arrayBaseOffset", Class.class);
+      checkArrayAccess(clazz, unsafe, arrayBaseOffset, "Byte", byte.class, (byte) 0);
+      checkArrayAccess(clazz, unsafe, arrayBaseOffset, "Short", short.class, (short) 0);
+      checkArrayAccess(clazz, unsafe, arrayBaseOffset, "Int", int.class, 0);
+      checkArrayAccess(clazz, unsafe, arrayBaseOffset, "Long", long.class, 0L);
+
+      byte[] source = new byte[Long.BYTES];
+      byte[] destination = new byte[source.length];
+      long offset = (Integer) invoke(arrayBaseOffset, unsafe, byte[].class);
+      Method copyMemory = clazz.getDeclaredMethod("copyMemory", Object.class, long.class,
+        Object.class, long.class, long.class);
+      invoke(copyMemory, unsafe, source, offset, destination, offset, (long) source.length);
+
+      // Resolve cleanup before allocating, and only access aligned memory owned by this probe.
+      Method freeMemory = clazz.getDeclaredMethod("freeMemory", long.class);
+      Method allocateMemory = clazz.getDeclaredMethod("allocateMemory", long.class);
+      long address = (Long) invoke(allocateMemory, unsafe, (long) Long.BYTES);
+      if (address == 0) {
+        throw new IllegalStateException(
+          "sun.misc.Unsafe.allocateMemory(long) returned zero; cannot safely probe native memory");
+      }
+      Throwable failure = null;
+      try {
+        checkAddressAccess(clazz, unsafe, address, "Byte", byte.class, (byte) 0);
+        checkAddressAccess(clazz, unsafe, address, "Short", short.class, (short) 0);
+        checkAddressAccess(clazz, unsafe, address, "Int", int.class, 0);
+        checkAddressAccess(clazz, unsafe, address, "Long", long.class, 0L);
+      } catch (Throwable e) {
+        failure = e;
+        throw e;
+      } finally {
+        try {
+          invoke(freeMemory, unsafe, address);
+        } catch (Throwable e) {
+          if (failure == null) {
+            throw e;
+          }
+          failure.addSuppressed(e);
+        }
+      }
+      return true;
+    } catch (NoSuchMethodException e) {
+      LOG.warn("sun.misc.Unsafe required method does not exist: {}", e.getMessage(), e);
+      return false;
+    } catch (Throwable e) {
+      LOG.warn("sun.misc.Unsafe availability check failed: {}", e.getMessage(), e);
+      return false;
+    }
+  }
+
+  private static void checkArrayAccess(Class<?> clazz, Object unsafe, Method arrayBaseOffset,
+    String suffix, Class<?> type, Object value) throws ReflectiveOperationException {
+    Object array = Array.newInstance(type, 1);
+    long offset = (Integer) invoke(arrayBaseOffset, unsafe, array.getClass());
+    Method get = clazz.getDeclaredMethod("get" + suffix, Object.class, long.class);
+    invoke(get, unsafe, array, offset);
+    Method put = clazz.getDeclaredMethod("put" + suffix, Object.class, long.class, type);
+    invoke(put, unsafe, array, offset, value);
+  }
+
+  private static void checkAddressAccess(Class<?> clazz, Object unsafe, long address, String suffix,
+    Class<?> type, Object value) throws ReflectiveOperationException {
+    Method put = clazz.getDeclaredMethod("put" + suffix, long.class, type);
+    invoke(put, unsafe, address, value);
+    if (type != byte.class) {
+      Method get = clazz.getDeclaredMethod("get" + suffix, long.class);
+      invoke(get, unsafe, address);
+    }
+  }
+
+  private static Object invoke(Method method, Object receiver, Object... arguments)
+    throws ReflectiveOperationException {
+    try {
+      return method.invoke(receiver, arguments);
+    } catch (InvocationTargetException e) {
+      throw new IllegalStateException(
+        "sun.misc.Unsafe method exists but failed when invoked: " + method, e.getCause());
+    } catch (ReflectiveOperationException | RuntimeException e) {
+      throw new IllegalStateException(
+        "sun.misc.Unsafe method exists but could not be accessed: " + method, e);
+    }
   }
 
   private static boolean checkUnaligned() {
@@ -182,16 +176,17 @@ public final class HBasePlatformDependent {
   }
 
   /**
-   * @return true when running JVM is having sun's Unsafe package available in it and it is
-   *         accessible.
+   * @return true if the required primitive array, native memory, and copy methods were accessible
+   *         and usable during initialization. This does not test every Unsafe method delegated by
+   *         this class.
    */
   public static boolean isUnsafeAvailable() {
     return AVAIL;
   }
 
   /**
-   * @return true when running JVM is having sun's Unsafe package available in it and underlying
-   *         system having unaligned-access capability.
+   * @return true if {@link #isUnsafeAvailable()} is true and the underlying system has
+   *         unaligned-access capability.
    */
   public static boolean unaligned() {
     return UNALIGNED;
