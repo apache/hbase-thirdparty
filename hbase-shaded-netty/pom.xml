@@ -127,13 +127,26 @@
             <configuration>
               <target>
                 <echo message="unjar"/>
-                <unzip dest="${project.build.directory}/unpacked/" src="${project.build.directory}/${project.artifactId}-${project.version}.jar"/>
+                <unzip dest="${project.build.directory}/unpacked/" src="${project.build.directory}/${project.artifactId}-${project.version}.jar">
+                  <patternset>
+                    <exclude name="META-INF/LICENSE.txt"/>
+                  </patternset>
+                  <mapper from="META-INF/license/(.*)$$" to="META-INF/\1" type="regexp"/>
+                </unzip>
                 <echo message="Relocate all netty native libs in META-INF to match the shaded package prefix"/>
+                <!-- On Unix/macOS System.mapLibraryName adds a 'lib' prefix: libnetty_* -> liborg_apache_hbase_thirdparty_netty_* -->
                 <move todir="${project.build.directory}/unpacked/META-INF/native">
                   <fileset dir="${project.build.directory}/unpacked/META-INF/native">
                     <include name="libnetty_*"/>
                   </fileset>
                   <globmapper from="libnetty_*" to="liborg_apache_hbase_thirdparty_netty_*"/>
+                </move>
+                <!-- On Windows System.mapLibraryName adds no prefix: netty_* -> org_apache_hbase_thirdparty_netty_* -->
+                <move todir="${project.build.directory}/unpacked/META-INF/native">
+                  <fileset dir="${project.build.directory}/unpacked/META-INF/native">
+                    <include name="netty_*"/>
+                  </fileset>
+                  <globmapper from="netty_*" to="org_apache_hbase_thirdparty_netty_*"/>
                 </move>
                 <echo message="Redo jar"/>
                 <jar basedir="${project.build.directory}/unpacked" destfile="${project.build.directory}/${project.artifactId}-${project.version}.jar"/>

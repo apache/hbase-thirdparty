@@ -142,7 +142,7 @@
     under hbase-shaded-thrift/src/main/patches were authored against this exact version and will
     not apply cleanly against any other. -->
     <thrift.version>0.24.0</thrift.version>
-    <netty.version>4.1.141.Final</netty.version>
+    <netty.version>4.2.22.Final</netty.version>
     <netty.tcnative.version>2.0.86.Final</netty.tcnative.version>
     <guava.version>33.8.0-jre</guava.version>
     <commons-cli.version>1.11.0</commons-cli.version>
@@ -610,6 +610,8 @@
                         <ignoreClass>module-info</ignoreClass>
                         <ignoreClass>**.glassfish.jersey.internal.jsr166.SubmissionPublisher*</ignoreClass>
                         <ignoreClass>**.glassfish.jersey.internal.jsr166.JerseyFlowSubscriber*</ignoreClass>
+                        <ignoreClass>**.jctools.queues.varhandle.**</ignoreClass>
+                        <ignoreClass>**.netty.channel.uring.*</ignoreClass>
                       </ignoreClasses>
                       <ignoreOptionals>true</ignoreOptionals>
                       <ignoredScopes>
